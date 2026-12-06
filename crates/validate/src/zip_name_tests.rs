@@ -23,7 +23,7 @@ fn h6_p12_decoder_matches_zip_file_name() {
         let bytes = build(std::slice::from_ref(&record));
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let file = archive.by_index(0).unwrap();
-        assert_eq!(decode_zip_name(&record.name, record.flags & 0x800 != 0, &record.extra).unwrap(), file.name());
+        assert_eq!(decode_zip_name(&record.name, record.flags & 0x800 != 0, &record.extra).unwrap(), file.name().unwrap());
     }
     assert_eq!(name_crc32(b"123456789"), 0xcbf43926);
 }

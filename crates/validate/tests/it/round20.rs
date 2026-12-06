@@ -15,7 +15,7 @@ fn zipit(records: &[Record]) -> Vec<u8> {
         assert_eq!(placeholder.len(), r.name.len());
         let mut opts = zip::write::FileOptions::<zip::write::ExtendedFileOptions>::default().compression_method(zip::CompressionMethod::Deflated);
         if !r.extra.is_empty() {
-            opts.add_extra_data(0xcafe, vec![0; r.extra.len() - 4].into_boxed_slice(), false).unwrap();
+            opts.add_extra_field(0xcafe, vec![0; r.extra.len() - 4].into_boxed_slice(), false).unwrap();
         }
         writer.start_file(placeholder, opts).unwrap();
         writer.write_all(&r.body).unwrap();
