@@ -82,6 +82,7 @@ pub struct DocState {
     pub(super) merge: crate::cmd::mailings::MergeState,
     pub(super) math: Option<MathEdit>,
     pub(super) password: Option<crate::io::Password>,
+    pub(super) vault: Option<crate::vault::Protection>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) recovery_slot: crate::recovery::Slot,
     pub(super) also_selected: Vec<Pos>,
@@ -141,6 +142,7 @@ impl DocState {
             merge: Default::default(),
             math: None,
             password: None,
+            vault: None,
             #[cfg(not(target_arch = "wasm32"))]
             recovery_slot: Default::default(),
             also_selected: Vec::new(),
@@ -247,6 +249,7 @@ impl Session {
             merge: _,
             math: _,
             password: _,
+            vault: _,
             #[cfg(not(target_arch = "wasm32"))]
                 recovery_slot: _,
             also_selected: _,
@@ -354,6 +357,7 @@ impl Session {
             merge,
             math,
             password,
+            vault,
             #[cfg(not(target_arch = "wasm32"))]
             recovery_slot,
             also_selected,
@@ -406,6 +410,7 @@ impl Session {
         swap(&mut self.merge, merge);
         swap(&mut self.math, math);
         swap(&mut self.password, password);
+        swap(&mut self.vault, vault);
         #[cfg(not(target_arch = "wasm32"))]
         swap(&mut self.recovery_slot, recovery_slot);
         swap(&mut self.also_selected, also_selected);
@@ -537,7 +542,7 @@ impl Session {
     pub(crate) fn recovery_docs(&mut self) -> impl Iterator<Item = crate::recovery::DocRecovery<'_>> {
         let active = crate::recovery::DocRecovery {
             id: self.document_id,
-            wants_copy: self.dirty && self.password.is_none(),
+            wants_copy: self.dirty && self.password.is_none() && self.vault.is_none(),
             rev: self.rev,
             doc: &self.doc,
             path: self.path.as_deref(),
@@ -545,7 +550,7 @@ impl Session {
         };
         std::iter::once(active).chain(self.others.iter_mut().map(|d| crate::recovery::DocRecovery {
             id: d.document_id,
-            wants_copy: d.dirty && d.password.is_none(),
+            wants_copy: d.dirty && d.password.is_none() && d.vault.is_none(),
             rev: d.rev,
             doc: &d.doc,
             path: d.path.as_deref(),
@@ -557,8 +562,8 @@ impl Session {
     /// its revision.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn recovery_slots(&self) -> impl Iterator<Item = (bool, u64, &crate::recovery::Slot)> {
-        std::iter::once((self.dirty && self.password.is_none(), self.rev, &self.recovery_slot))
-            .chain(self.others.iter().map(|d| (d.dirty && d.password.is_none(), d.rev, &d.recovery_slot)))
+        std::iter::once((self.dirty && self.password.is_none() && self.vault.is_none(), self.rev, &self.recovery_slot))
+            .chain(self.others.iter().map(|d| (d.dirty && d.password.is_none() && d.vault.is_none(), d.rev, &d.recovery_slot)))
     }
 
     /// Close document `id` without asking: its unsaved changes are lost (callers ask first),

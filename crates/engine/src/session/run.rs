@@ -153,7 +153,9 @@ impl Session {
         let kept = || {
             let mut p = params.clone();
             if let Some(m) = p.as_object_mut() {
-                m.remove("password");
+                for key in ["password", "keyfile", "keyfiles", "identity", "identities"] {
+                    m.remove(key);
+                }
             }
             p
         };
@@ -212,6 +214,7 @@ impl Session {
                 self.file_name.clone(),
                 self.document_id,
                 self.password.clone(),
+                self.vault.clone(),
                 self.dirty,
                 self.bib_style.clone(),
                 self.merge.preview,
@@ -306,11 +309,12 @@ impl Session {
                 if let Some(versions) = versions_before {
                     self.versions = versions;
                 }
-                if let Some((path, file_name, document_id, password, dirty, bib_style, merge_preview)) = identity_before {
+                if let Some((path, file_name, document_id, password, vault, dirty, bib_style, merge_preview)) = identity_before {
                     self.path = path;
                     self.file_name = file_name;
                     self.document_id = document_id;
                     self.password = password;
+                    self.vault = vault;
                     self.dirty = dirty;
                     self.bib_style = bib_style;
                     self.merge.preview = merge_preview;

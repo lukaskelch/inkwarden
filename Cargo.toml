@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-default-members = ["crates/*", "apps/wordcraft", "apps/wordcraft-cli", "xtask"]
+default-members = ["crates/*", "apps/wordcraft", "apps/wordcraft-cli", "apps/inkvault", "xtask"]
 
 [workspace.metadata.cl]
 # Port build loop (craft-ui-port-kit): every member but xtask, so the baseline covers the
@@ -47,6 +47,7 @@ wordcraft-zotero = { path = "crates/zotero" }
 wordcraft-control-key = { path = "crates/control-key" }
 wordcraft-ui-egui = { path = "crates/ui-egui" }
 wordcraft-validate = { path = "crates/validate" }
+wordcraft-vault = { path = "crates/vault" }
 craft-codepage = { git = "https://github.com/storytold/craft-libs", rev = "ad10c35ae545f0fb816364381a1a8154012b2359", version = "=0.1.0" }
 craft = { git = "https://github.com/storytold/craft-libs", rev = "ad10c35ae545f0fb816364381a1a8154012b2359", version = "=0.1.0", default-features = false }
 craft-ui-test-kit = { git = "https://github.com/storytold/craft-libs", rev = "ad10c35ae545f0fb816364381a1a8154012b2359", version = "=0.1.0" }
@@ -124,6 +125,13 @@ hmac = "0.13"
 base64 = "0.23"
 getrandom = "0.3"
 zeroize = "1"
+# inkwarden vault (.inkv): authenticated encryption for any exported file (docs/encryption.md).
+# AEADs, password KDF, recipient keys and key derivation, all pure-Rust RustCrypto/dalek crates.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["alloc", "aes"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+hkdf = "0.13"
 # Unix open flags (O_NONBLOCK for the engine's checked file reads, #3666); already in the lock as a
 # dependency of other crates.
 libc = "0.2"

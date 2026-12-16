@@ -80,6 +80,7 @@ impl Session {
             merge,
             math,
             password,
+            vault,
             #[cfg(not(target_arch = "wasm32"))]
             recovery_slot,
             also_selected,
@@ -175,6 +176,7 @@ impl Session {
             read_aloud: Default::default(),
             windows: Default::default(),
             password,
+            vault,
             #[cfg(not(target_arch = "wasm32"))]
             recovery: None,
             #[cfg(not(target_arch = "wasm32"))]

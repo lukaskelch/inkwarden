@@ -27,7 +27,13 @@ USAGE:
                                               tracked changes in pdf/png, a comment list in html/md/txt;
                                               --strict (pdf or png output only) writes nothing and exits 3
                                               if a character can't be drawn or a picture is missing or
-                                              undecodable; the report is on stderr, with one JSON line
+                                              undecodable; the report is on stderr, with one JSON line;
+                                              an <out> ending in .inkv is an encrypted vault holding the
+                                              format before it (report.pdf.inkv): seal it with
+                                              --seal-password-file PATH, --seal-keyfile PATH and
+                                              --seal-recipient inkvault-pub:… (each repeatable, any mix;
+                                              --seal-cipher xchacha20poly1305|aes256gcm), or, for an
+                                              .inkv input, with the key that opened it
   wordcraft-cli info <file>                   pages, words, paragraphs, properties (JSON)
   wordcraft-cli text <file>                   plain text
   wordcraft-cli inspect <file>                document structure (JSON)
@@ -78,6 +84,8 @@ USAGE:
                                               running): addEditCitation, addEditBibliography,
                                               addNote, refresh, removeCodes, setDocPrefs
                                               (--cmd runs first, e.g. --cmd caret.docEnd)
+  wordcraft-cli vault <command> …             encrypt and decrypt any file, change a vault's locks, make
+                                              keys (the inkvault tool; `wordcraft-cli vault --help`)
   wordcraft-cli [<command>] -h | --help       this help
   wordcraft-cli --version
 
@@ -85,6 +93,10 @@ A password-protected Word file is opened with --password PASS, --password-file P
 WORDCRAFT_PASSWORD environment variable; a password given on the command line is readable by
 every other process, so the other two are better. A file opened with a password is written with
 it again, as the app does. Exports that cannot carry a password (pdf, html, txt) stay plain.
+
+An encrypted vault (.inkv) opens with its password the same way, or with --identity PATH (a
+recipient key's identity file) or --keyfile PATH, each repeatable, for every command that opens
+a file. See docs/encryption.md.
 
 Paper: documents created here, and HTML, Markdown and text files (which give no page size), use
 the system region's paper (A4, or Letter in the US and other Letter regions), read from
@@ -119,13 +131,65 @@ fn open(path: &Path, password: Option<&str>) -> Result<Session, Failure> {
     // A file that gives no page size (HTML, Markdown, plain text) opens on the system region's
     // paper, as in the app: A4 in Italy, Letter in the US (#1381).
     let region = system_region();
-    let (doc, encrypted) = wordcraft_engine::io::open_path_in(path, password, &region).map_err(engine_error)?;
+    // An encrypted vault is decrypted first, with the keys `load_vault_keys` loaded or the password.
+    let (doc, encrypted, protection) = wordcraft_engine::vault::open_document_path(path, password, &region).map_err(engine_error)?;
     let mut s = session(doc);
     s.path = Some(path.into());
     if encrypted {
         s.password = password.map(wordcraft_engine::io::Password::new);
     }
+    s.vault = protection;
     Ok(s)
+}
+
+/// Every value of the repeatable option `name`.
+fn arg_values(args: &[String], name: &str) -> Vec<String> {
+    args.iter().enumerate().filter(|(_, a)| *a == name).filter_map(|(i, _)| args.get(i + 1)).filter(|v| !v.starts_with("--")).cloned().collect()
+}
+
+/// Load the identities (`--identity`) and key files (`--keyfile`) vaults are opened with, before
+/// a command opens one. They stay in memory only, for this run.
+fn load_vault_keys(args: &[String]) -> Result<(), Failure> {
+    let mut s = session(wordcraft_doc::Document::new());
+    for path in arg_values(args, "--identity") {
+        s.run("vault.addIdentity", &json!({"path": path})).map_err(engine_error)?;
+    }
+    for path in arg_values(args, "--keyfile") {
+        s.run("vault.addKeyfile", &json!({"path": path})).map_err(engine_error)?;
+    }
+    Ok(())
+}
+
+/// `convert`'s `--seal-*` options: the locks an `.inkv` output is sealed with, replacing any the
+/// input vault had. `None` when none is given.
+fn seal_params(args: &[String]) -> Result<Option<serde_json::Value>, Failure> {
+    let passwords = arg_values(args, "--seal-password-file");
+    let keyfiles = arg_values(args, "--seal-keyfile");
+    let recipients = arg_values(args, "--seal-recipient");
+    let cipher = arg_value(args, "--seal-cipher");
+    if passwords.is_empty() && keyfiles.is_empty() && recipients.is_empty() {
+        return if cipher.is_some() {
+            Err("convert: --seal-cipher needs a lock (--seal-password-file, --seal-keyfile or --seal-recipient)".into())
+        } else {
+            Ok(None)
+        };
+    }
+    if passwords.len() > 1 {
+        return Err("convert: give --seal-password-file once".into());
+    }
+    let mut params = json!({"keyfiles": keyfiles, "recipients": recipients});
+    if let Some(path) = passwords.first() {
+        let raw = zeroize::Zeroizing::new(std::fs::read_to_string(path).map_err(|e| format!("--seal-password-file {path}: {e}"))?);
+        let password = raw.trim_end_matches(['\r', '\n']);
+        if password.is_empty() {
+            return Err(format!("--seal-password-file {path}: the file is empty").into());
+        }
+        params["password"] = json!(password);
+    }
+    if let Some(cipher) = cipher {
+        params["cipher"] = json!(cipher);
+    }
+    Ok(Some(params))
 }
 
 /// The commands that open a file, and which positional argument it is, excluding option values.
@@ -358,8 +422,12 @@ fn automation_roots(
 
 /// The password a protected Word file is opened with: `--password` (which any other process on
 /// the machine can read from the command line), `--password-file`, or `WORDCRAFT_PASSWORD`.
-const PASSWORD_OPTIONS: &[OptionSpec] =
-    &[OptionSpec { name: "--password", takes_value: true }, OptionSpec { name: "--password-file", takes_value: true }];
+const PASSWORD_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--password", takes_value: true },
+    OptionSpec { name: "--password-file", takes_value: true },
+    OptionSpec { name: "--identity", takes_value: true },
+    OptionSpec { name: "--keyfile", takes_value: true },
+];
 const CONVERT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--markup", takes_value: false },
     OptionSpec { name: "--format", takes_value: true },
@@ -367,6 +435,12 @@ const CONVERT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--strict", takes_value: false },
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--password-file", takes_value: true },
+    OptionSpec { name: "--identity", takes_value: true },
+    OptionSpec { name: "--keyfile", takes_value: true },
+    OptionSpec { name: "--seal-password-file", takes_value: true },
+    OptionSpec { name: "--seal-keyfile", takes_value: true },
+    OptionSpec { name: "--seal-recipient", takes_value: true },
+    OptionSpec { name: "--seal-cipher", takes_value: true },
 ];
 const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--strict", takes_value: false },
@@ -374,11 +448,15 @@ const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--scale", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--password-file", takes_value: true },
+    OptionSpec { name: "--identity", takes_value: true },
+    OptionSpec { name: "--keyfile", takes_value: true },
 ];
 const RUN_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--file", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--password-file", takes_value: true },
+    OptionSpec { name: "--identity", takes_value: true },
+    OptionSpec { name: "--keyfile", takes_value: true },
     OptionSpec { name: "--template", takes_value: true },
     OptionSpec { name: "--cmd", takes_value: true },
     OptionSpec { name: "--script", takes_value: true },
@@ -616,8 +694,15 @@ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Sess
     if strict && !rendered {
         return Err("convert: --strict needs a .pdf or .png output".into());
     }
+    let seal = seal_params(rest)?;
+    if seal.is_some() && !wordcraft_engine::vault::is_vault_name(&o) {
+        return Err("convert: the --seal-* options need an .inkv output (report.docx.inkv, report.pdf.inkv)".into());
+    }
     let password = password_from(rest)?;
     let mut s = open(&i, password.as_deref())?;
+    if let Some(locks) = seal {
+        s.run("vault.protect", &locks).map_err(engine_error)?;
+    }
     if rest.iter().any(|a| a == "--update-fields") {
         update_fields(&mut s)?;
     }
@@ -697,6 +782,9 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Result<(), Failure> {
     // Before options are checked or files and folders opened.
     if wants_help(cmd, &rest) {
         return write_stdout(|o| write!(o, "{USAGE}"));
+    }
+    if matches!(cmd, "convert" | "info" | "text" | "inspect" | "render" | "run") {
+        load_vault_keys(&rest)?;
     }
     match cmd {
         "convert" => run_convert(&rest, open),
@@ -1213,6 +1301,10 @@ fn launcher_profile_flag(args: &[OsString]) -> bool {
 fn main() -> ExitCode {
     wordcraft_engine::malloc_tuning::apply();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `vault …` is the inkvault tool, with its own options, help and exit codes.
+    if args.first().is_some_and(|a| a == "vault") {
+        return wordcraft_vault::tool::main_with(args[1..].to_vec(), "wordcraft-cli vault");
+    }
     if launcher_profile_flag(&args) {
         eprintln!("wordcraft-cli: --launch-profile and --profile-root are the desktop app's Nightly bootstrap, not a CLI option");
         return ExitCode::from(2);

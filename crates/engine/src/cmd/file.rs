@@ -254,7 +254,7 @@ fn open(s: &mut Session, v: &Value) -> CmdResult {
     {
         s.activate(id)?;
         return Ok(
-            json!({"path": s.path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": s.password.is_some(), "alreadyOpen": true, "id": id}),
+            json!({"path": s.path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": s.password.is_some(), "vault": s.vault.as_ref().map(crate::vault::Protection::to_json), "alreadyOpen": true, "id": id}),
         );
     }
     let password = p::str(v, "password");
@@ -262,7 +262,7 @@ fn open(s: &mut Session, v: &Value) -> CmdResult {
     // replaces while it is being read then no longer matches, and AutoSave leaves it (#7069).
     let disk_stamp = if p::str(v, "data").is_none() { crate::io::file_stamp(std::path::Path::new(path)) } else { None };
     // An empty file opens as a new blank document that saves back to it (#1384).
-    let (doc, encrypted) = read_document(s, path, v)?;
+    let (doc, encrypted, protection) = read_document(s, path, v)?;
     match s.used_because() {
         None => s.set_document(doc),
         Some(why) => {
@@ -283,8 +283,12 @@ fn open(s: &mut Session, v: &Value) -> CmdResult {
     if encrypted {
         s.password = password.map(crate::io::Password::new);
     }
+    // A document opened from a vault is sealed again, with the credential that opened it, when
+    // saved as `.inkv`; while it is open no plain recovery copy is written.
+    let vault = protection.as_ref().map(crate::vault::Protection::to_json);
+    s.vault = protection;
     Ok(
-        json!({"path": path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": encrypted, "alreadyOpen": false, "id": s.document_id()}),
+        json!({"path": path, "paragraphs": s.doc.paragraph_count(), "words": s.doc.word_count(), "encrypted": encrypted || vault.is_some(), "vault": vault, "alreadyOpen": false, "id": s.document_id()}),
     )
 }
 
@@ -311,31 +315,54 @@ fn markdown_file_text(path: &str, v: &Value) -> super::md_source::FileText {
 }
 
 /// The document the file at `path` holds (or its bytes, base64 in `data`, with `path` only
-/// naming it), read with `password`, and whether it was encrypted: what `file.open` and
+/// naming it), read with `password`, whether it was encrypted and, for an inkwarden vault, how to
+/// seal it again (see [`crate::vault`]): what `file.open` and
 /// `file.newFromTemplate` read. An empty file (File Explorer's New › Microsoft Word Document makes
 /// one) is a new blank document (#1384). Plain text and Markdown carry no language, so they are
 /// in the editing language.
-fn read_document(s: &Session, path: &str, v: &Value) -> Result<(Document, bool), CmdError> {
+fn read_document(s: &Session, path: &str, v: &Value) -> Result<(Document, bool, Option<crate::vault::Protection>), CmdError> {
     let password = p::str(v, "password");
-    let (mut doc, encrypted) = if let Some(data) = p::str(v, "data") {
+    let (mut doc, encrypted, protection) = if let Some(data) = p::str(v, "data") {
         let bytes = super::insert::base64_decode(data).ok_or_else(|| CmdError::Params("bad base64".into()))?;
         if bytes.is_empty() {
-            (normal_document(s), false)
+            (normal_document(s), false, None)
         } else {
-            crate::io::open_bytes_in(path, &bytes, password, &s.region()).map_err(CmdError::Failed)?
+            crate::vault::open_document_bytes(path, &bytes, password, &s.region()).map_err(CmdError::Failed)?
         }
     } else if crate::io::is_empty_file(std::path::Path::new(path)) {
-        (normal_document(s), false)
+        (normal_document(s), false, None)
     } else {
-        crate::io::open_path_in(std::path::Path::new(path), password, &s.region()).map_err(CmdError::Failed)?
+        open_document_path(std::path::Path::new(path), password, &s.region())?
     };
-    let ext = std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+    let shown = if protection.is_some() { crate::vault::inner_name(path) } else { path.to_string() };
+    let ext = std::path::Path::new(&shown).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
     if let Some(lang) = s.prefs.default_language.as_ref().or(s.editing_lang.as_ref())
         && matches!(ext.as_str(), "txt" | "text" | "md" | "markdown")
     {
         Arc::make_mut(&mut doc.styles).default_chr.lang = Some(lang.clone());
     }
-    Ok((doc, encrypted))
+    Ok((doc, encrypted, protection))
+}
+
+/// The file at `path` as [`read_document`] reads it on desktop hosts: a vault decrypted first.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_document_path(
+    path: &std::path::Path,
+    password: Option<&str>,
+    region: &wordcraft_geom::Region,
+) -> Result<(Document, bool, Option<crate::vault::Protection>), CmdError> {
+    crate::vault::open_document_path(path, password, region).map_err(CmdError::Failed)
+}
+
+/// The web reads files only as `data`.
+#[cfg(target_arch = "wasm32")]
+fn open_document_path(
+    path: &std::path::Path,
+    password: Option<&str>,
+    region: &wordcraft_geom::Region,
+) -> Result<(Document, bool, Option<crate::vault::Protection>), CmdError> {
+    let (doc, encrypted) = crate::io::open_path_in(path, password, region).map_err(CmdError::Failed)?;
+    Ok((doc, encrypted, None))
 }
 
 /// File › New from a template (#2852): a new, untitled document with the template's content,
@@ -346,7 +373,8 @@ fn read_document(s: &Session, path: &str, v: &Value) -> Result<(Document, bool),
 /// saving it asks where to write, and a protected template's password doesn't come along.
 pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
     let path = p::req_str(v, "path")?;
-    let (mut doc, _) = read_document(s, path, v)?;
+    // A template read from a vault gives its content, not its locks: the new document has no file.
+    let (mut doc, _, _) = read_document(s, path, v)?;
     doc.settings.attached_template = Some(path.to_string());
     // A new document: not created when the template was. Saving stamps its creation date.
     doc.core.created.clear();
@@ -435,6 +463,15 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
     {
         return Err(CmdError::Failed(format!("{} was changed or removed by another program after it was opened or saved here", name())));
     }
+    // An inkwarden vault (`report.docx.inkv`): the document is written as its inner name says,
+    // then sealed under the document's vault locks (crate::vault).
+    let sealed = crate::vault::is_vault_name(&path.to_string_lossy());
+    let inner = if sealed { std::path::PathBuf::from(crate::vault::inner_name(&path.to_string_lossy())) } else { path.clone() };
+    if sealed && s.vault.is_none() {
+        return Err(CmdError::Params(
+            "a vault (.inkv) is saved under the document's vault locks, and it has none: set them with vault.protect (a password, key files or recipient keys) first".into(),
+        ));
+    }
     if as_copy && v.get("password").is_some_and(|pw| !pw.is_null()) {
         return Err(CmdError::Params("`password` changes the document's own saves, so it can't come with `copy` (use file.encrypt)".into()));
     }
@@ -442,7 +479,7 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
         let Some(pw) = pw.as_str().filter(|pw| !pw.is_empty()) else {
             return Err(CmdError::Params("`password` must be a non-empty string (file.encrypt removes a password)".into()));
         };
-        if !crate::io::can_encrypt(&path.to_string_lossy()) {
+        if !crate::io::can_encrypt(&inner.to_string_lossy()) {
             return Err(CmdError::Params(
                 "only Word documents (.docx, .docm, .dotx, .dotm) and OpenDocument text files (.odt, .ott) can be saved with a password".into(),
             ));
@@ -451,12 +488,12 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
         s.clear_recovery_before_password()?;
         s.password = Some(crate::io::Password::new(pw));
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = inner.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut opts = export_options(s, v);
     match v.get("format").filter(|f| !f.is_null()) {
         None => {
             // Saving over a Word 2003 XML file (one opened as such, say) keeps its format.
-            opts.word2003 = ext == "xml" && is_word_2003_file(&path);
+            opts.word2003 = ext == "xml" && !sealed && is_word_2003_file(&path);
         }
         Some(f) if matches!(f.as_str(), Some(FORMAT_WORD_2003 | FORMAT_FLAT_OPC)) && ext == "xml" => {}
         Some(_) => {
@@ -474,13 +511,26 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
     let copy = super::insert::saved_copy(s);
     // A Markdown file's own text goes back as it is while it still says what the document holds;
     // once it doesn't (an edit in the formatted view), the document is written out again.
-    let exact = super::md_source::text_to_save(s, &path, opts.markup);
+    // (A vault's contents are always written out again: its file holds no plain text to keep.)
+    let exact = if sealed { None } else { super::md_source::text_to_save(s, &path, opts.markup) };
     let rewritten = exact.is_none() && !s.md_file.is_empty() && super::md_source::is_markdown_file(&path);
-    let written = match &exact {
-        Some(text) => crate::io::save_text_path_checked(&path, text, unchanged),
-        None => crate::io::save_path_checked(&path, copy.as_ref().unwrap_or(&s.doc), password, &opts, unchanged),
+    let to_save = copy.as_ref().unwrap_or(&s.doc);
+    let written = match (&exact, s.vault.as_ref().filter(|_| sealed)) {
+        (Some(text), _) => crate::io::save_text_path_checked(&path, text, unchanged),
+        (None, Some(protection)) => crate::io::save_path_sealed(&path, to_save, password, &opts, unchanged, protection),
+        (None, None) => crate::io::save_path_checked(&path, to_save, password, &opts, unchanged),
     };
-    let encrypted = password.is_some() && crate::io::can_encrypt(&path.to_string_lossy());
+    let encrypted = sealed || (password.is_some() && crate::io::can_encrypt(&inner.to_string_lossy()));
+    let vault = s.vault.as_ref().filter(|_| sealed).map(|p| {
+        let mut j = p.to_json();
+        if let Some(note) = crate::vault::fewer_slots_warning(p) {
+            j["warning"] = json!(note);
+        }
+        j
+    });
+    // Saved without encryption while the document has vault locks: say so, as the file is plain.
+    let unsealed = (!sealed && !encrypted && s.vault.is_some())
+        .then_some("saved unencrypted: the document's vault locks apply only to saves as .inkv (save as a name ending in .inkv to seal it)");
     if written.is_err() || as_copy {
         (s.doc.settings.zoom, s.doc.core.last_modified_by, s.doc.core.created, s.doc.core.modified, s.doc.core.revision) = before_stamp;
     }
@@ -490,13 +540,14 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
         if s.path.as_deref() == Some(path.as_path()) {
             s.disk_stamp = Some(stamp);
         }
-        return Ok(json!({"saved": true, "path": path.to_string_lossy(), "encrypted": encrypted, "copy": true}));
+        return Ok(json!({"saved": true, "path": path.to_string_lossy(), "encrypted": encrypted, "vault": vault, "warning": unsealed, "copy": true}));
     }
     // A save in a format that doesn't keep everything (plain text, Markdown, a page image) is a
     // copy, except over the document's own file: a note.txt opened and saved is saved (#2376).
     // A Markdown file saved as another one loses nothing its own save wouldn't: it moves there.
     let own_file = s.path.as_deref() == Some(path.as_path());
-    let markdown_to_markdown = super::md_source::is_markdown_file(&path) && s.path.as_deref().is_some_and(super::md_source::is_markdown_file);
+    let markdown_to_markdown =
+        !sealed && super::md_source::is_markdown_file(&path) && s.path.as_deref().is_some_and(super::md_source::is_markdown_file);
     if own_file || markdown_to_markdown || ["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf", "json", "xml"].contains(&ext.as_str()) {
         s.path = Some(path.clone());
         // The file this save wrote, not whatever is there by the time it is looked at again.
@@ -506,7 +557,7 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
         // What the file holds now.
         s.md_file = super::md_source::FileText::saved(exact.filter(|_| super::md_source::is_markdown_file(&path)));
     }
-    Ok(json!({"saved": true, "path": path.to_string_lossy(), "encrypted": encrypted, "rewritten": rewritten}))
+    Ok(json!({"saved": true, "path": path.to_string_lossy(), "encrypted": encrypted, "vault": vault, "warning": unsealed, "rewritten": rewritten}))
 }
 
 /// Does `path` hold a Word 2003 XML Document already (so a plain save keeps that format)?

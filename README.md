@@ -201,6 +201,27 @@ same way. The engine takes `strict: true` on `file.save`, `file.saveAs`, `file.e
 
 Web: `cd apps/wordcraft-web && trunk serve`, then open <http://127.0.0.1:8771/?sample>.
 
+## Encryption (inkwarden)
+
+This fork, **inkwarden**, is built to protect the files it creates. A document can be saved in
+any format inside an encrypted **vault** (`report.docx.inkv`, `report.pdf.inkv`), sealed with
+any mix of passwords (Argon2id), key files and public-key recipients (X25519). Any one of them
+opens it, and the contents are authenticated with XChaCha20-Poly1305 or AES-256-GCM. Word and
+OpenDocument files can also carry their formats' own password. While a document is encrypted,
+no plain recovery copy is written.
+
+```sh
+inkvault keygen --out me.identity --public-out me.pub        # share me.pub, keep me.identity
+inkvault encrypt contract.pdf --recipients-file me.pub --password-file pw.txt
+inkvault decrypt contract.pdf.inkv --identity me.identity
+wordcraft-cli convert notes.md notes.docx.inkv --seal-password-file pw.txt
+wordcraft-cli text notes.docx.inkv --password-file pw.txt
+```
+
+In the app and over MCP: `vault.protect`, then save as `….inkv`; `vault.encryptFile`,
+`vault.decryptFile`, `vault.rekey`, `vault.keygen`, `vault.methods`. The format, the commands
+and how to choose a method are in [docs/encryption.md](docs/encryption.md).
+
 ## For agents: CLI and MCP
 
 WordCraft was designed to be driven by people *and* by AI agents.

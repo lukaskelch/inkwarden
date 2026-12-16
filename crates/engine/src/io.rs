@@ -30,10 +30,12 @@ pub const OPEN_EXTS: &[&str] = &[
     "xml",
     "wcraft.json",
     "json",
+    // inkwarden vault: any of the above, encrypted (crate::vault).
+    "inkv",
 ];
 /// Formats WordCraft saves (Save As).
 pub const SAVE_EXTS: &[&str] =
-    &["docx", "docm", "dotx", "dotm", "pdf", "txt", "md", "html", "rtf", "odt", "ott", "fodt", "tex", "png", "json", "xml"];
+    &["docx", "docm", "dotx", "dotm", "pdf", "txt", "md", "html", "rtf", "odt", "ott", "fodt", "tex", "png", "json", "xml", "inkv"];
 
 /// Magic number for ZIP package signatures (used by .docx/.docm/.dotx/.dotm).
 const ZIP_SIG: &[u8] = b"PK\x03\x04";
@@ -1014,6 +1016,38 @@ pub fn save_path_checked(
     crate::file_access::check_write(&path.to_string_lossy())?;
     let bytes = save_bytes_with(&path.to_string_lossy(), doc, password, opts)?;
     write_checked(path, &bytes, unchanged)
+}
+
+/// [`save_path_checked`] into an inkwarden vault: the document is written in the format its inner
+/// name gives (`report.pdf.inkv` → PDF, see [`crate::vault::inner_name`]), Word packages also with
+/// `password` as usual, then sealed under `protection`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_path_sealed(
+    path: &std::path::Path,
+    doc: &Document,
+    password: Option<&str>,
+    opts: &ExportOptions,
+    unchanged: Option<FileStamp>,
+    protection: &crate::vault::Protection,
+) -> Result<FileStamp, String> {
+    crate::file_access::check_write(&path.to_string_lossy())?;
+    let inner = crate::vault::inner_name(&path.to_string_lossy());
+    let plain = zeroize::Zeroizing::new(save_bytes_with(&inner, doc, password, opts)?);
+    let sealed = crate::vault::seal(&inner, &plain, protection)?;
+    write_checked(path, &sealed, unchanged)
+}
+
+/// Web fallback for [`save_path_sealed`].
+#[cfg(target_arch = "wasm32")]
+pub fn save_path_sealed(
+    path: &std::path::Path,
+    _doc: &Document,
+    _password: Option<&str>,
+    _opts: &ExportOptions,
+    _unchanged: Option<FileStamp>,
+    _protection: &crate::vault::Protection,
+) -> Result<FileStamp, String> {
+    Err(format!("{}: files are saved through the browser on the web", path.display()))
 }
 
 /// Saves a document to `path` with optional password and export options on web targets.

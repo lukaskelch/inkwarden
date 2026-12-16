@@ -109,7 +109,7 @@ impl Session {
         let id = snapshot.info.id.clone();
         if !request.replace {
             self.add_document(snapshot.document);
-        } else if request.document == self.document_id() && request.revision == self.rev() && self.password.is_none() {
+        } else if request.document == self.document_id() && request.revision == self.rev() && self.password.is_none() && self.vault.is_none() {
             self.set_document(snapshot.document);
             self.path = None;
         } else {
@@ -200,8 +200,11 @@ impl Session {
         if restore.is_some() || discard.is_some() || v.get("refresh").is_some() {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let request =
-                    Request { document: self.document_id(), revision: self.rev(), replace: self.is_untouched_blank() && self.password.is_none() };
+                let request = Request {
+                    document: self.document_id(),
+                    revision: self.rev(),
+                    replace: self.is_untouched_blank() && self.password.is_none() && self.vault.is_none(),
+                };
                 // Only listed copies: never one an open document keeps.
                 let listed = self.recovery_documents();
                 let known = |id: Option<&str>, what: &str| -> Result<String, CmdError> {

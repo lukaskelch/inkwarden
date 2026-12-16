@@ -396,6 +396,23 @@ fn password_barrier_clears_in_flight_plaintext_and_blocks_new_copies() {
 }
 
 #[test]
+fn vault_locks_clear_plaintext_copies_and_block_new_ones() {
+    let t = Temp::new();
+    let mut s = session(&t.0);
+    s.run("text.insert", &json!({"text": "Confidential synthetic draft"})).unwrap();
+    save_now(&mut s);
+    assert_eq!(records(&t.0).len(), 1);
+    s.run("vault.protect", &json!({"password": "synthetic-password"})).unwrap();
+    assert!(records(&t.0).is_empty(), "the plain copy is gone once the document is to be encrypted");
+    s.run("text.insert", &json!({"text": "More confidential edits"})).unwrap();
+    save_now(&mut s);
+    assert!(fs::read_dir(&t.0).unwrap().next().is_none());
+    s.run("vault.unprotect", &json!({})).unwrap();
+    save_now(&mut s);
+    assert_eq!(records(&t.0).len(), 1);
+}
+
+#[test]
 fn failed_password_cleanup_rejects_protection_and_preserves_snapshot() {
     let t = Temp::new();
     let mut s = session(&t.0);

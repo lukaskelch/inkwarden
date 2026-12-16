@@ -249,6 +249,9 @@ pub struct Session {
     /// Password, `file.encrypt`); `None` saves them unencrypted. Kept from a password-protected
     /// file that was opened, cleared when the document is replaced.
     pub password: Option<crate::io::Password>,
+    /// The inkwarden vault locks the document is sealed under when saved as `.inkv`
+    /// (`vault.protect`); kept from a vault that was opened, cleared when the document is replaced.
+    pub vault: Option<crate::vault::Protection>,
     /// The recovery worker every open document's copy is kept through (desktop hosts only).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) recovery: Option<crate::recovery::Recovery>,

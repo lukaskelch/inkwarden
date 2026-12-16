@@ -20,6 +20,9 @@ wordcraft-render = { workspace = true }
 wordcraft-mcp = { workspace = true }
 wordcraft-zotero = { workspace = true }
 wordcraft-validate = { workspace = true }
+# `wordcraft-cli vault …` is the inkvault tool (encrypt, decrypt, rekey, keys).
+wordcraft-vault = { workspace = true, features = ["tool"] }
+zeroize = { workspace = true }
 serde_json = { workspace = true }
 sys-locale = "0.3"
 

@@ -52,6 +52,7 @@ fn format_name(ext: &str) -> String {
         "png" => "PNG Image".into(),
         "json" => "JSON".into(),
         "xml" => "XML".into(),
+        "inkv" => "Encrypted Vault".into(),
         other => other.to_ascii_uppercase(),
     }
 }

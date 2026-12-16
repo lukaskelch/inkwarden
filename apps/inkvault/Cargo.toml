@@ -1,0 +1,24 @@
+[package]
+name = "wordcraft-inkvault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "inkvault: encrypt and decrypt any file with passwords, key files or recipient keys (inkwarden vault, .inkv), without the word processor"
+
+[[bin]]
+name = "inkvault"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+wordcraft-vault = { workspace = true, features = ["tool"] }
+
+[dev-dependencies]
+wordcraft-vault = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
